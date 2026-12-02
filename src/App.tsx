@@ -6,6 +6,7 @@ import { supabase } from './lib/supabase'
 import type { User } from '@supabase/supabase-js'
 
 import { saveWatchProgress, getWatchHistory } from './lib/watchHistory'
+import type { WatchHistoryRecord } from './lib/watchHistory'
 
 interface WatchSyncProgress {
   contentId: string | null
@@ -92,6 +93,9 @@ useEffect(() => {
   let listenerAttached = false
 
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const remoteUpdates = new Set<string>()
+
+  let realtimeChannel: ReturnType<typeof supabase.channel> | null = null
 
   type HistoryEntry = {
     metadata?: {
@@ -170,6 +174,12 @@ useEffect(() => {
         JSON.stringify(oldHistory[key]) === JSON.stringify(entry)
       ) {
         continue
+      }
+
+      // Не відправляємо назад зміни, отримані з Supabase
+      if (remoteUpdates.has(key)) {
+          remoteUpdates.delete(key)
+          continue
       }
 
       const record = createCloudRecord(key, entry)
@@ -299,6 +309,86 @@ useEffect(() => {
       listenerAttached = true
 
       console.log('WatchSync: початкову синхронізацію завершено')
+
+// Підписка на зміни історії з інших пристроїв
+realtimeChannel = supabase
+  .channel(`watch-history-${user.id}`)
+  .on(
+    'postgres_changes',
+    {
+      event: '*',
+      schema: 'public',
+      table: 'watch_history',
+      filter: `user_id=eq.${user.id}`,
+    },
+    async (payload) => {
+      if (payload.eventType === 'DELETE') return
+
+      const cloudRecord = payload.new as WatchHistoryRecord
+      const key = cloudRecord.content_key
+
+      if (!key) return
+
+      try {
+        const stored = await chrome.storage.local.get('watchHistory')
+
+        const history = (stored.watchHistory ?? {}) as Record<
+          string,
+          HistoryEntry
+        >
+
+        const localEntry = history[key]
+
+        const localTime = localEntry?.progress
+          ? getTimestamp(localEntry.progress.updatedAt)
+          : 0
+
+        const cloudTime = Date.parse(cloudRecord.updated_at)
+
+        // Не замінюємо новіший локальний прогрес старішим
+        if (
+          !Number.isFinite(cloudTime) ||
+          cloudTime <= localTime
+        ) {
+          return
+        }
+
+        remoteUpdates.add(key)
+
+        await chrome.storage.local.set({
+          watchHistory: {
+            ...history,
+            [key]: {
+              metadata: {
+                contentId: cloudRecord.content_id,
+                title: cloudRecord.title,
+                year: cloudRecord.year,
+                poster: cloudRecord.poster,
+                pageUrl: cloudRecord.page_url,
+              },
+              progress: {
+                currentTime: cloudRecord.position_seconds,
+                duration: cloudRecord.duration_seconds,
+                paused: cloudRecord.is_paused,
+                updatedAt: cloudTime,
+                site: cloudRecord.site,
+                contentId: cloudRecord.content_id,
+              },
+              lastViewedAt: cloudTime,
+            },
+          },
+        })
+
+        console.log('WatchSync: отримано оновлення з хмари', key)
+      } catch (error) {
+        console.error('WatchSync Realtime error:', error)
+      }
+    },
+  )
+  .subscribe((status) => {
+    console.log('WatchSync Realtime status:', status)
+  })
+
       console.log(
         'Локальна історія:',
         Object.keys(mergedHistory).length,
@@ -316,18 +406,24 @@ useEffect(() => {
   syncInitialHistory()
 
   return () => {
-    cancelled = true
+  cancelled = true
 
-    if (listenerAttached) {
-      chrome.storage.onChanged.removeListener(handleHistoryChange)
-    }
-
-    for (const timer of timers.values()) {
-      clearTimeout(timer)
-    }
-
-    timers.clear()
+  if (listenerAttached) {
+    chrome.storage.onChanged.removeListener(handleHistoryChange)
   }
+
+  if (realtimeChannel) {
+    void supabase.removeChannel(realtimeChannel)
+    realtimeChannel = null
+  }
+
+  for (const timer of timers.values()) {
+    clearTimeout(timer)
+  }
+
+  timers.clear()
+}
+
 }, [user])
   // Отримання локальної історії перегляду
   useEffect(() => {
