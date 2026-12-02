@@ -1,0 +1,41 @@
+
+{
+  "manifest_version": 3,
+  "name": "WatchSync",
+  "version": "0.1.0",
+  "description": "Synchronize video playback progress between devices.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://uakino.best/*",
+    "https://ashdi.vip/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://uakino.best/*",
+        "https://ashdi.vip/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "action": {
+    "default_title": "Відкрити WatchSync"
+  }
+}
